@@ -1,0 +1,10 @@
+{
+  "dependencies": {
+    "com.elmortem.agentbridge": "https://github.com/elmortem/unitycoworkbridge.git?path=/AgentBridgeUnity/Packages/com.elmortem.agentbridge#roslyn-cli",
+    "com.unity.render-pipelines.universal": "17.4.0",
+    "com.unity.test-framework": "1.6.0"
+  },
+  "testables": [
+    "com.elmortem.video-motion"
+  ]
+}

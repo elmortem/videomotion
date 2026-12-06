@@ -1,0 +1,7 @@
+{
+  "name": "VideoMotion.Tests",
+  "rootNamespace": "VideoMotion.Tests",
+  "references": ["VideoMotion.Editor"],
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"]
+}

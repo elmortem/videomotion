@@ -1,0 +1,12 @@
+{
+  "name": "com.elmortem.video-motion",
+  "version": "0.2.0",
+  "displayName": "Video Motion Studio",
+  "description": "Local video motion capture with synchronized one or two camera review and motion fusion.",
+  "unity": "6000.0",
+  "author": { "name": "elmortem" },
+  "license": "Apache-2.0",
+  "documentationUrl": "https://github.com/elmortem/videomotion#readme",
+  "repository": { "type": "git", "url": "https://github.com/elmortem/videomotion.git" },
+  "dependencies": { "com.unity.nuget.newtonsoft-json": "3.2.2", "com.unity.modules.imageconversion": "1.0.0", "com.unity.modules.animation": "1.0.0", "com.unity.modules.physics": "1.0.0" }
+}

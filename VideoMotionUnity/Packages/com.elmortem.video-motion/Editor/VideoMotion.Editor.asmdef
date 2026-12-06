@@ -1,0 +1,7 @@
+{
+  "name": "VideoMotion.Editor",
+  "rootNamespace": "VideoMotion",
+  "references": ["Unity.Newtonsoft.Json"],
+  "includePlatforms": ["Editor"],
+  "autoReferenced": true
+}
