@@ -179,12 +179,17 @@ namespace VideoMotion
 				if (!decoder.HasExited)
 				{
 					decoder.Kill();
+					decoder.WaitForExit(2000);
 				}
 				decoder.Dispose();
 				decoder = null;
 			}
 			if (display != null)
 			{
+				if (RenderTexture.active == display)
+				{
+					RenderTexture.active = null;
+				}
 				display.Release();
 				UnityEngine.Object.DestroyImmediate(display);
 				display = null;

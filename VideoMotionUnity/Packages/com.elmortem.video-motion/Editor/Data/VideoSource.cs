@@ -6,6 +6,7 @@ namespace VideoMotion
 	public sealed class VideoSource
 	{
 		public string Path = "";
+		public bool Recorded;
 		public double Duration;
 		public double FrameRate = 30;
 		public double Marker;

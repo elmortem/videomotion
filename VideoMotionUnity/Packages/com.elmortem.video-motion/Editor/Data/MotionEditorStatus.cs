@@ -21,6 +21,13 @@ namespace VideoMotion
 		public string CameraBError;
 		public string CameraAState;
 		public string CameraBState;
+		public bool Recording;
+		public double RecordingSeconds;
+		public string WebcamA;
+		public string WebcamB;
+		public bool WebcamAReady;
+		public bool WebcamBReady;
+		public string WebcamError;
 		public int FramesA;
 		public int FramesB;
 		public int ResultFrames;

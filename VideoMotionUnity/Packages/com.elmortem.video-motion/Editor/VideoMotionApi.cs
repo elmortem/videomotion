@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -62,6 +63,12 @@ namespace VideoMotion
 			}
 			VideoMotionWindow window = Window;
 			window.ChangeSource(camera, path);
+			await WaitForSource(window, camera, cancellationToken);
+			SetMarker(camera, marker);
+		}
+
+		private static async Task WaitForSource(VideoMotionWindow window, MotionCamera camera, CancellationToken cancellationToken)
+		{
 			VideoPreview preview = window.SourcePreview(camera);
 			DateTime deadline = DateTime.UtcNow.AddSeconds(30);
 			while (!preview.Ready || (camera == MotionCamera.A ? window.Session.A : window.Session.B).Duration <= 0)
@@ -78,8 +85,103 @@ namespace VideoMotion
 				preview.Update();
 				await Task.Delay(50, cancellationToken);
 			}
-			SetMarker(camera, marker);
 		}
+
+		public static Task<WebcamDevice[]> GetWebcamsAsync(CancellationToken cancellationToken = default) => WebcamCapture.ListAsync(Window.Session.Settings, cancellationToken);
+
+		public static async Task OpenWebcamAsync(MotionCamera camera, string device = "", int width = 1280, int height = 720, CancellationToken cancellationToken = default)
+		{
+			if (!Enum.IsDefined(typeof(MotionCamera), camera))
+			{
+				throw new ArgumentOutOfRangeException(nameof(camera));
+			}
+			if (width < 160 || height < 120 || width > 3840 || height > 2160)
+			{
+				throw new ArgumentOutOfRangeException(nameof(width), "Use a webcam size from 160×120 to 3840×2160.");
+			}
+			VideoMotionWindow window = Window;
+			window.RequireIdle();
+			WebcamDevice[] devices = await GetWebcamsAsync(cancellationToken);
+			WebcamDevice match = string.IsNullOrEmpty(device)
+				? (devices.Length == 0 ? null : devices[camera == MotionCamera.B && devices.Length > 1 ? 1 : 0])
+				: Array.Find(devices, candidate => candidate.Id == device || candidate.Name == device);
+			if (match == null)
+			{
+				throw new ArgumentException("Webcam not found. Available: " + string.Join(", ", Array.ConvertAll(devices, candidate => candidate.Name)), nameof(device));
+			}
+			window.UseWebcam(camera, devices, match, new Vector2Int(width, height));
+			DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+			while (true)
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				window.PumpWebcams();
+				WebcamCapture capture = window.Webcam(camera);
+				if (capture == null)
+				{
+					throw new InvalidOperationException("Camera A already uses this webcam. Choose another one for camera B.");
+				}
+				if (capture.Ready)
+				{
+					return;
+				}
+				if (capture.Error.Length > 0)
+				{
+					throw new InvalidOperationException(capture.Error);
+				}
+				if (DateTime.UtcNow >= deadline)
+				{
+					throw new TimeoutException("The webcam did not start.");
+				}
+				await Task.Delay(50, cancellationToken);
+			}
+		}
+
+		public static void CloseWebcam(MotionCamera camera) => Window.SetWebcamMode(camera, false);
+		public static void StartRecording() => Window.BeginRecording();
+
+		public static async Task<string[]> StopRecordingAsync(CancellationToken cancellationToken = default)
+		{
+			VideoMotionWindow window = Window;
+			if (!window.Recording)
+			{
+				throw new InvalidOperationException("No webcam is recording.");
+			}
+			var cameras = new List<MotionCamera>();
+			var paths = new List<string>();
+			foreach (MotionCamera camera in new[] { MotionCamera.A, MotionCamera.B })
+			{
+				WebcamCapture capture = window.Webcam(camera);
+				if (capture != null && capture.Recording)
+				{
+					cameras.Add(camera);
+					paths.Add(capture.RecordingPath);
+				}
+			}
+			window.StopRecording();
+			DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+			while (window.Recording || cameras.Exists(camera => window.Webcam(camera)?.Take != null))
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				if (DateTime.UtcNow >= deadline)
+				{
+					throw new TimeoutException("The webcam recording did not finish.");
+				}
+				window.PumpWebcams();
+				await Task.Delay(50, cancellationToken);
+			}
+			for (int i = 0; i < cameras.Count; i++)
+			{
+				VideoSource source = cameras[i] == MotionCamera.A ? window.Session.A : window.Session.B;
+				if (source.Path != paths[i] || !File.Exists(source.Path))
+				{
+					throw new InvalidOperationException("Camera " + cameras[i] + " recording failed. " + window.Webcam(cameras[i])?.Error);
+				}
+				await WaitForSource(window, cameras[i], cancellationToken);
+			}
+			return paths.ToArray();
+		}
+
+		public static void DeleteTake(MotionCamera camera) => Window.DeleteTake(camera, false);
 
 		public static void SetMarker(MotionCamera camera, double sourceSeconds)
 		{

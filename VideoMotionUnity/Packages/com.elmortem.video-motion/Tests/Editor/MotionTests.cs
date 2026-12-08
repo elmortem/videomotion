@@ -118,6 +118,23 @@ namespace VideoMotion.Tests
 		}
 
 		[Test]
+		public void WebcamTakesShareTimelineZeroAtTheLaterStart()
+		{
+			double[] markers = WebcamCapture.SyncMarkers(new[] { 1796754771.125, 1796754771.1625 });
+			Assert.That(markers[0], Is.EqualTo(0.0375).Within(1e-6));
+			Assert.That(markers[1], Is.EqualTo(0));
+			var session = new MotionSession { TwoCameras = true };
+			session.A.Marker = markers[0];
+			session.B.Marker = markers[1];
+			session.A.Duration = 4;
+			session.B.Duration = 3.98;
+			Assert.That(session.Minimum, Is.EqualTo(0));
+			Assert.That(session.Maximum, Is.EqualTo(3.9625).Within(1e-6));
+			Assert.That(WebcamCapture.SyncMarkers(new[] { 1796754771.125 }), Is.EqualTo(new[] { 0.0 }));
+			Assert.That(WebcamCapture.SyncMarkers(new[] { 5.0, double.NaN }), Is.EqualTo(new[] { 0.0, 0.0 }));
+		}
+
+		[Test]
 		public void SessionAndMotionRoundTrip()
 		{
 			string folder = Path.Combine(Path.GetTempPath(), "video-motion-tests-" + Guid.NewGuid().ToString("N"));
@@ -127,11 +144,14 @@ namespace VideoMotion.Tests
 				string path = Path.Combine(folder, "session.json");
 				var session = new MotionSession { TwoCameras = true, Start = -0.25, End = 2.5 };
 				session.B.Marker = 1.375;
+				session.A.Recorded = true;
 				MotionStore.Save(path, session);
 				session.End = 3;
 				MotionStore.Save(path, session);
 				MotionSession read = MotionStore.Read<MotionSession>(path);
 				Assert.That(read.B.Marker, Is.EqualTo(1.375));
+				Assert.That(read.A.Recorded, Is.True);
+				Assert.That(read.B.Recorded, Is.False);
 				Assert.That(read.End, Is.EqualTo(3));
 				Assert.That(File.Exists(path + ".backup"), Is.True);
 				MotionStore.Save(Path.Combine(folder, "motion.json"), Fixture());

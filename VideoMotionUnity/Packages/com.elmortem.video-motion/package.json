@@ -1,8 +1,8 @@
 {
   "name": "com.elmortem.video-motion",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "displayName": "Video Motion Studio",
-  "description": "Local video motion capture with synchronized one or two camera review and motion fusion.",
+  "description": "Local video motion capture with webcam recording, synchronized one or two camera review and motion fusion.",
   "unity": "6000.4",
   "author": { "name": "Makar Osokin" },
   "license": "Apache-2.0",

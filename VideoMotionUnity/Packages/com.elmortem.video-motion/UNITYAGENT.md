@@ -5,6 +5,7 @@ Call on the Editor main thread through Roslyn; no reflection, Bridge dependency 
 
 - Use `CreateSession(path, new MotionSettings { ComfyRoot = path }, twoCameras)` or `OpenSession(path)`.
 - `await LoadVideoAsync(MotionCamera.A, videoPath, markerSeconds, token)`, similarly B.
+- Webcam instead of a file: `await OpenWebcamAsync(MotionCamera.A, nameOrId, 1280, 720, token)`, `StartRecording()`, `await StopRecordingAsync(token)` returns take paths already loaded as sources with sync markers and the full range; `DeleteTake(camera)` removes a take. `await GetWebcamsAsync(token)` lists devices.
 - `SetRange(start, end)` uses seconds relative to the shared marker.
 - `await CaptureAsync(true, twoCameras, token)` prepares dependencies, processes each source and merges.
 - Alternatively `BeginCapture(...)` returns a job ID. Poll `GetStatusJson()` or `await WaitAsync(id, token)`; inspect the terminal state. `Cancel(id)` cancels the job. Cancelling a wait only cancels the wait.

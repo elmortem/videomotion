@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,7 +42,26 @@ namespace VideoMotion
 		private double lastRepaint;
 		private double dirtyUntil;
 		private int resultMode = 2;
+		[SerializeField] private bool webcamA;
+		[SerializeField] private bool webcamB;
+		[SerializeField] private bool mirror = true;
+		private WebcamCapture captureA;
+		private WebcamCapture captureB;
+		private WebcamDevice[] webcams;
+		private bool listingWebcams;
+		private string listedFor = "";
+		private string webcamError = "";
+		private string webcamIdA = "";
+		private string webcamIdB = "";
+		private Vector2Int webcamSize = new Vector2Int(1280, 720);
+		private static GUIStyle recordStyle;
+		private static GUIStyle messageStyle;
+		private static readonly Vector2Int[] WebcamSizes = { new Vector2Int(640, 480), new Vector2Int(1280, 720), new Vector2Int(1920, 1080) };
+		private static readonly string[] WebcamSizeNames = { "640×480", "1280×720", "1920×1080" };
+		private const int WebcamFps = 30;
 		public bool Busy => operation != null;
+		public bool Recording => (captureA != null && captureA.Recording) || (captureB != null && captureB.Recording);
+		private bool Locked => operation != null || Recording;
 		internal MotionClipData Result => merged;
 
 		[MenuItem("Tools/Video Motion Studio")]
@@ -62,6 +83,9 @@ namespace VideoMotion
 			preview = new MotionPreview();
 			videoA.Prepared = () => Prepared(Session.A, videoA);
 			videoB.Prepared = () => Prepared(Session.B, videoB);
+			webcamIdA = EditorPrefs.GetString("VideoMotion.Webcam.A", "");
+			webcamIdB = EditorPrefs.GetString("VideoMotion.Webcam.B", "");
+			webcamSize = new Vector2Int(EditorPrefs.GetInt("VideoMotion.Webcam.Width", 1280), EditorPrefs.GetInt("VideoMotion.Webcam.Height", 720));
 			if (string.IsNullOrEmpty(SessionPath))
 			{
 				SessionPath = EditorPrefs.GetString("VideoMotion.LastSession", "");
@@ -79,14 +103,19 @@ namespace VideoMotion
 			closed = true;
 			playing = false;
 			operation?.Cancel();
+			Try(FinishRecording);
 			Try(FlushResult);
 			EditorApplication.update -= Tick;
 			videoA?.Dispose();
 			videoB?.Dispose();
 			preview?.Dispose();
+			captureA?.Dispose();
+			captureB?.Dispose();
 			videoA = null;
 			videoB = null;
 			preview = null;
+			captureA = null;
+			captureB = null;
 		}
 
 		private void Prepared(VideoSource source, VideoPreview video)
@@ -115,6 +144,7 @@ namespace VideoMotion
 			lastTick = now;
 			videoA.Update();
 			videoB.Update();
+			bool webcamChanged = PumpWebcams();
 			if (!videoA.Seeking && (!Session.TwoCameras || !videoB.Seeking))
 			{
 				videoA.CommitFrame();
@@ -148,8 +178,8 @@ namespace VideoMotion
 			}
 			bool seeking = videoA.Seeking || (Session.TwoCameras && videoB.Seeking);
 			int state = (videoA.Ready ? 1 : 0) | (videoB.Ready ? 2 : 0) | (videoA.Error.Length > 0 ? 4 : 0) | (videoB.Error.Length > 0 ? 8 : 0) | (seeking ? 16 : 0);
-			bool changed = playing || now < dirtyUntil || state != shownState || !videoA.DisplayTime.Equals(shownA) || !videoB.DisplayTime.Equals(shownB);
-			if (changed || ((operation != null || seeking) && now - lastRepaint > 0.1))
+			bool changed = playing || webcamChanged || now < dirtyUntil || state != shownState || !videoA.DisplayTime.Equals(shownA) || !videoB.DisplayTime.Equals(shownB);
+			if (changed || ((operation != null || seeking || Recording) && now - lastRepaint > 0.1))
 			{
 				shownState = state;
 				shownA = videoA.DisplayTime;
@@ -201,7 +231,7 @@ namespace VideoMotion
 			EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
 			GUILayout.Label("VIDEO MOTION STUDIO", EditorStyles.boldLabel);
 			GUILayout.FlexibleSpace();
-			using (new EditorGUI.DisabledScope(operation != null))
+			using (new EditorGUI.DisabledScope(Locked))
 			{
 				if (GUILayout.Button("New", EditorStyles.toolbarButton))
 				{
@@ -237,7 +267,7 @@ namespace VideoMotion
 		{
 			EditorGUILayout.Space(8);
 			EditorGUILayout.LabelField("ComfyUI", EditorStyles.boldLabel);
-			using (new EditorGUI.DisabledScope(operation != null))
+			using (new EditorGUI.DisabledScope(Locked))
 			{
 				Session.Settings.ComfyRoot = EditorGUILayout.TextField("Installation", Session.Settings.ComfyRoot);
 				if (GUILayout.Button("Choose ComfyUI folder…"))
@@ -270,7 +300,7 @@ namespace VideoMotion
 			}
 			EditorGUILayout.Space(12);
 			EditorGUILayout.LabelField("Capture", EditorStyles.boldLabel);
-			using (new EditorGUI.DisabledScope(operation != null))
+			using (new EditorGUI.DisabledScope(Locked))
 			{
 				EditorGUI.BeginChangeCheck();
 				Session.TwoCameras = EditorGUILayout.Toggle("Two cameras", Session.TwoCameras);
@@ -435,17 +465,30 @@ namespace VideoMotion
 
 		private void SourcePanel(string name, VideoSource source, VideoPreview video)
 		{
+			MotionCamera camera = name == "A" ? MotionCamera.A : MotionCamera.B;
+			bool webcam = WebcamMode(camera);
+			bool take = HasTake(source);
 			EditorGUILayout.BeginVertical(EditorStyles.helpBox);
 			EditorGUILayout.BeginHorizontal();
 			GUILayout.Label("CAMERA " + name, EditorStyles.boldLabel);
-			using (new EditorGUI.DisabledScope(operation != null))
+			using (new EditorGUI.DisabledScope(Locked))
 			{
-				if (GUILayout.Button("Load video…", GUILayout.Width(105)))
+				int mode = GUILayout.Toolbar(webcam ? 1 : 0, new[] { "File", "Webcam" }, EditorStyles.miniButton, GUILayout.Width(110));
+				if (mode != (webcam ? 1 : 0))
+				{
+					Try(() => SetWebcamMode(camera, mode == 1));
+				}
+				if (webcam && take && GUILayout.Button(new GUIContent("Delete take", "Delete this recording from disk and return to the live webcam."), GUILayout.Width(90)))
+				{
+					Try(() => DeleteTake(camera, true));
+				}
+				if (!webcam && GUILayout.Button("Load video…", GUILayout.Width(105)))
 				{
 					string file = EditorUtility.OpenFilePanelWithFilters("Camera " + name, "", new[] { "Video", "mp4,mov,webm,mkv,avi", "All", "*" });
 					if (file.Length > 0)
 					{
 						source.Path = file;
+						source.Recorded = false;
 						source.State = "Loaded";
 						source.Marker = 0;
 						source.ResultPath = "";
@@ -465,7 +508,13 @@ namespace VideoMotion
 				}
 			}
 			EditorGUILayout.EndHorizontal();
-			GUILayout.Label(Path.GetFileName(source.Path), EditorStyles.miniLabel);
+			if (webcam && !take)
+			{
+				WebcamPanel(camera);
+				EditorGUILayout.EndVertical();
+				return;
+			}
+			GUILayout.Label(take ? "Take " + Path.GetFileName(source.Path) + " · " + source.Duration.ToString("0.0") + " s" : Path.GetFileName(source.Path), EditorStyles.miniLabel);
 			Rect rectangle = GUILayoutUtility.GetRect(100, Mathf.Clamp(position.height * 0.25f, 140, 270), GUILayout.ExpandWidth(true));
 			EditorGUI.DrawRect(rectangle, Color.black);
 			if (video.Texture != null)
@@ -476,10 +525,10 @@ namespace VideoMotion
 			{
 				GUI.Label(rectangle, video.Error.Length > 0 ? video.Error : "Load a video", EditorStyles.centeredGreyMiniLabel);
 			}
-			using (new EditorGUI.DisabledScope(!video.Ready || operation != null))
+			using (new EditorGUI.DisabledScope(!video.Ready || Locked))
 			{
 				EditorGUI.BeginChangeCheck();
-				float local = EditorGUILayout.Slider("Source time", (float)video.Time, 0, (float)source.Duration);
+				float local = RangeSlider("Source time", video.Time, 0, source.Duration, source.Marker + Session.Start, source.Marker + Session.End, source.Marker);
 				if (EditorGUI.EndChangeCheck())
 				{
 					playing = false;
@@ -544,7 +593,7 @@ namespace VideoMotion
 		{
 			EditorGUILayout.BeginVertical(EditorStyles.helpBox);
 			EditorGUI.BeginChangeCheck();
-			float time = EditorGUILayout.Slider("Timeline", (float)Session.Time, (float)Session.Minimum, (float)Math.Max(Session.Minimum, Session.Maximum));
+			float time = RangeSlider("Timeline", Session.Time, Session.Minimum, Math.Max(Session.Minimum, Session.Maximum), Session.Start, Session.End, double.NaN);
 			if (EditorGUI.EndChangeCheck())
 			{
 				playing = false;
@@ -572,6 +621,48 @@ namespace VideoMotion
 			GUILayout.Label(Session.Speed.ToString("0.0") + "×   " + Session.Time.ToString("0.000") + " s");
 			EditorGUILayout.EndHorizontal();
 			EditorGUILayout.EndVertical();
+		}
+
+		private static readonly Color RangeFill = new Color(0.25f, 0.62f, 1f, 0.28f);
+		private static readonly Color RangeEdge = new Color(0.3f, 0.7f, 1f, 1f);
+		private static readonly Color SyncEdge = new Color(1f, 0.72f, 0.2f, 1f);
+
+		// A slider whose track shows the capture range (read-only) and, optionally, the sync marker.
+		private static float RangeSlider(string label, double value, double min, double max, double rangeStart, double rangeEnd, double sync)
+		{
+			Rect rect = GUILayoutUtility.GetRect(1, EditorGUIUtility.singleLineHeight, GUILayout.ExpandWidth(true));
+			if (Event.current.type == EventType.Repaint && max > min)
+			{
+				Rect track = rect;
+				track.xMin += EditorGUIUtility.labelWidth;
+				if (track.width >= 65 + EditorGUIUtility.fieldWidth)
+				{
+					track.width -= 5 + EditorGUIUtility.fieldWidth;
+				}
+				float thumb = GUI.skin.horizontalSliderThumb.fixedWidth > 0 ? GUI.skin.horizontalSliderThumb.fixedWidth : 10;
+				float travel = Mathf.Max(0, track.width - thumb);
+				float X(double t) => track.x + thumb * 0.5f + travel * (float)Math.Max(0, Math.Min(1, (t - min) / (max - min)));
+				Rect band = new Rect(track.x, track.y + 2, 0, track.height - 4);
+				if (rangeEnd > rangeStart && rangeEnd > min && rangeStart < max)
+				{
+					float a = X(rangeStart);
+					float b = X(rangeEnd);
+					EditorGUI.DrawRect(new Rect(a, band.y, b - a, band.height), RangeFill);
+					if (rangeStart >= min)
+					{
+						EditorGUI.DrawRect(new Rect(a - 1, band.y, 2, band.height), RangeEdge);
+					}
+					if (rangeEnd <= max)
+					{
+						EditorGUI.DrawRect(new Rect(b - 1, band.y, 2, band.height), RangeEdge);
+					}
+				}
+				if (!double.IsNaN(sync) && sync >= min && sync <= max)
+				{
+					EditorGUI.DrawRect(new Rect(X(sync) - 1, band.y, 2, band.height), SyncEdge);
+				}
+			}
+			return EditorGUI.Slider(rect, label, (float)value, (float)min, (float)max);
 		}
 
 		private void ExportControls()
@@ -604,6 +695,490 @@ namespace VideoMotion
 					}
 				}
 			}
+		}
+
+		private void WebcamPanel(MotionCamera camera)
+		{
+			WebcamCapture capture = Webcam(camera);
+			EditorGUILayout.BeginHorizontal();
+			using (new EditorGUI.DisabledScope(Recording || webcams == null || webcams.Length == 0))
+			{
+				WebcamDevice selected = SelectedWebcam(camera);
+				string[] names = webcams == null ? new string[0] : Array.ConvertAll(webcams, device => device.Name);
+				int index = webcams == null ? -1 : Array.IndexOf(webcams, selected);
+				int chosen = EditorGUILayout.Popup(index, names);
+				if (chosen != index && chosen >= 0)
+				{
+					SetWebcamId(camera, webcams[chosen].Id);
+				}
+				int size = Array.IndexOf(WebcamSizes, webcamSize);
+				int resized = EditorGUILayout.Popup(size, WebcamSizeNames, GUILayout.Width(88));
+				if (resized != size && resized >= 0)
+				{
+					SetWebcamSize(WebcamSizes[resized]);
+				}
+			}
+			using (new EditorGUI.DisabledScope(Recording || listingWebcams))
+			{
+				if (GUILayout.Button(new GUIContent("↻", "Search for webcams again and restart the live picture."), GUILayout.Width(26)))
+				{
+					RefreshWebcams();
+				}
+			}
+			EditorGUILayout.EndHorizontal();
+			Rect rectangle = GUILayoutUtility.GetRect(100, Mathf.Clamp(position.height * 0.25f, 140, 270), GUILayout.ExpandWidth(true));
+			EditorGUI.DrawRect(rectangle, Color.black);
+			if (capture != null && capture.Texture != null)
+			{
+				DrawLive(rectangle, capture.Texture);
+			}
+			else
+			{
+				messageStyle = messageStyle ?? new GUIStyle(EditorStyles.centeredGreyMiniLabel) { wordWrap = true };
+				GUI.Label(rectangle, WebcamMessage(camera, capture), messageStyle);
+			}
+			bool active = capture != null && capture.Recording;
+			if (active)
+			{
+				recordStyle = recordStyle ?? new GUIStyle(EditorStyles.boldLabel) { normal = { textColor = new Color(1, 0.25f, 0.2f) } };
+				GUI.Label(new Rect(rectangle.x + 8, rectangle.y + 6, rectangle.width - 16, 20), capture.Started ? "● REC  " + Clock(capture.RecordedSeconds) : "● REC  waiting for the first frame", recordStyle);
+			}
+			EditorGUILayout.BeginHorizontal();
+			using (new EditorGUI.DisabledScope(active ? capture.Stopping : Locked || capture == null || !capture.Ready))
+			{
+				string label = active ? (capture.Stopping ? "Finishing…" : "■ Stop") : LiveTargets().Count > 1 ? "● Record A + B" : "● Record";
+				if (GUILayout.Button(label, GUILayout.Height(24)))
+				{
+					if (active)
+					{
+						Try(StopRecording);
+					}
+					else
+					{
+						Try(StartRecordingFromUI);
+					}
+				}
+			}
+			mirror = GUILayout.Toggle(mirror, new GUIContent("Mirror", "Mirror the live picture only. Recordings are never mirrored."), GUILayout.Width(60));
+			EditorGUILayout.EndHorizontal();
+			GUILayout.Label(capture != null && capture.Ready ? capture.Width + "×" + capture.Height + " · " + capture.Fps.ToString("0") + " fps" : " ", EditorStyles.miniLabel);
+			if (capture != null && capture.Texture != null && capture.Error.Length > 0)
+			{
+				EditorGUILayout.HelpBox(capture.Error, MessageType.Error);
+			}
+		}
+
+		private void DrawLive(Rect rectangle, Texture texture)
+		{
+			float aspect = (float)texture.width / Mathf.Max(1, texture.height);
+			Rect fit = rectangle;
+			if (rectangle.width / rectangle.height > aspect)
+			{
+				fit.width = rectangle.height * aspect;
+				fit.x += (rectangle.width - fit.width) * 0.5f;
+			}
+			else
+			{
+				fit.height = rectangle.width / aspect;
+				fit.y += (rectangle.height - fit.height) * 0.5f;
+			}
+			GUI.DrawTextureWithTexCoords(fit, texture, mirror ? new Rect(1, 0, -1, 1) : new Rect(0, 0, 1, 1), false);
+		}
+
+		private string WebcamMessage(MotionCamera camera, WebcamCapture capture)
+		{
+			if (listingWebcams)
+			{
+				return "Looking for webcams…";
+			}
+			if (webcamError.Length > 0)
+			{
+				return webcamError;
+			}
+			if (webcams == null)
+			{
+				return "Choose the ComfyUI folder: its Python records the webcam.";
+			}
+			WebcamDevice device = SelectedWebcam(camera);
+			if (camera == MotionCamera.B && captureA != null && device != null && captureA.Device.Id == device.Id)
+			{
+				return "Camera A already uses this webcam. Choose another one.";
+			}
+			if (capture == null)
+			{
+				return "Starting the webcam…";
+			}
+			return capture.Error.Length > 0 ? capture.Error : "Starting " + capture.Device.Name + "…";
+		}
+
+		private static string Clock(double seconds)
+		{
+			seconds = Math.Max(0, seconds);
+			return ((int)(seconds / 60)).ToString("00", CultureInfo.InvariantCulture) + ":" + (seconds % 60).ToString("00.0", CultureInfo.InvariantCulture);
+		}
+
+		private static bool HasTake(VideoSource source) => source.Recorded && source.Path.Length > 0 && File.Exists(source.Path);
+		private bool WebcamMode(MotionCamera camera) => camera == MotionCamera.A ? webcamA : webcamB;
+		private VideoSource Source(MotionCamera camera) => camera == MotionCamera.A ? Session.A : Session.B;
+		internal WebcamCapture Webcam(MotionCamera camera) => camera == MotionCamera.A ? captureA : captureB;
+		private bool Live(MotionCamera camera) => (camera == MotionCamera.A || Session.TwoCameras) && WebcamMode(camera) && !HasTake(Source(camera));
+
+		private List<MotionCamera> LiveTargets()
+		{
+			var targets = new List<MotionCamera>();
+			foreach (MotionCamera camera in new[] { MotionCamera.A, MotionCamera.B })
+			{
+				WebcamCapture capture = Webcam(camera);
+				if (Live(camera) && capture != null && capture.Ready)
+				{
+					targets.Add(camera);
+				}
+			}
+			return targets;
+		}
+
+		private WebcamDevice SelectedWebcam(MotionCamera camera)
+		{
+			if (webcams == null || webcams.Length == 0)
+			{
+				return null;
+			}
+			string id = camera == MotionCamera.A ? webcamIdA : webcamIdB;
+			foreach (WebcamDevice device in webcams)
+			{
+				if (device.Id == id)
+				{
+					return device;
+				}
+			}
+			return webcams[camera == MotionCamera.B && webcams.Length > 1 ? 1 : 0];
+		}
+
+		private void SetWebcamId(MotionCamera camera, string id)
+		{
+			if (camera == MotionCamera.A)
+			{
+				webcamIdA = id;
+			}
+			else
+			{
+				webcamIdB = id;
+			}
+			EditorPrefs.SetString("VideoMotion.Webcam." + camera, id);
+		}
+
+		private void SetWebcamSize(Vector2Int size)
+		{
+			webcamSize = size;
+			EditorPrefs.SetInt("VideoMotion.Webcam.Width", size.x);
+			EditorPrefs.SetInt("VideoMotion.Webcam.Height", size.y);
+		}
+
+		internal void SetWebcamMode(MotionCamera camera, bool enabled)
+		{
+			RequireIdle();
+			if (camera == MotionCamera.A)
+			{
+				webcamA = enabled;
+			}
+			else
+			{
+				webcamB = enabled;
+			}
+			Invalidate();
+		}
+
+		internal void UseWebcam(MotionCamera camera, WebcamDevice[] devices, WebcamDevice device, Vector2Int size)
+		{
+			RequireIdle();
+			if (camera == MotionCamera.B && !Session.TwoCameras)
+			{
+				throw new InvalidOperationException("Enable two cameras before using a webcam for camera B.");
+			}
+			if (HasTake(Source(camera)))
+			{
+				throw new InvalidOperationException("Camera " + camera + " holds a recorded take. Delete it first.");
+			}
+			webcams = devices;
+			webcamError = "";
+			listedFor = Session.Settings.ComfyRoot + "|" + Session.Settings.PythonPath;
+			SetWebcamId(camera, device.Id);
+			SetWebcamSize(size);
+			SetWebcamMode(camera, true);
+			PumpWebcams();
+		}
+
+		private void RefreshWebcams()
+		{
+			RequireIdle();
+			webcams = null;
+			webcamError = "";
+			listedFor = "";
+			captureA?.Dispose();
+			captureB?.Dispose();
+			captureA = captureB = null;
+			Invalidate();
+		}
+
+		private async void ListWebcams(string key)
+		{
+			listingWebcams = true;
+			listedFor = key;
+			webcamError = "";
+			try
+			{
+				WebcamDevice[] found = await WebcamCapture.ListAsync(Session.Settings, CancellationToken.None);
+				webcams = found;
+				webcamError = found.Length == 0 ? "No webcams found. Connect one and press ↻." : "";
+			}
+			catch (Exception exception)
+			{
+				webcams = null;
+				webcamError = exception.Message;
+			}
+			finally
+			{
+				listingWebcams = false;
+				if (!closed)
+				{
+					Invalidate();
+				}
+			}
+		}
+
+		internal bool PumpWebcams()
+		{
+			bool changed = (captureA != null && captureA.Update()) | (captureB != null && captureB.Update());
+			if (!Recording && ((captureA != null && captureA.Take != null) || (captureB != null && captureB.Take != null)))
+			{
+				Try(() => CompleteTakes(true));
+				changed = true;
+			}
+			if (closed)
+			{
+				return changed;
+			}
+			bool wanted = Live(MotionCamera.A) || Live(MotionCamera.B);
+			string key = Session.Settings.ComfyRoot + "|" + Session.Settings.PythonPath;
+			if (wanted && webcams == null && !listingWebcams && (webcamError.Length == 0 || key != listedFor))
+			{
+				ListWebcams(key);
+			}
+			captureA = SyncWebcam(MotionCamera.A, captureA, null);
+			captureB = SyncWebcam(MotionCamera.B, captureB, captureA);
+			return changed;
+		}
+
+		private WebcamCapture SyncWebcam(MotionCamera camera, WebcamCapture capture, WebcamCapture other)
+		{
+			if (capture != null && (capture.Recording || capture.Take != null))
+			{
+				return capture;
+			}
+			WebcamDevice device = Live(camera) && webcams != null ? SelectedWebcam(camera) : null;
+			if (device != null && other != null && other.Device.Id == device.Id)
+			{
+				device = null;
+			}
+			if (device == null)
+			{
+				capture?.Dispose();
+				return null;
+			}
+			if (capture != null && capture.Device.Id == device.Id && capture.RequestedWidth == webcamSize.x && capture.RequestedHeight == webcamSize.y)
+			{
+				return capture;
+			}
+			capture?.Dispose();
+			capture = new WebcamCapture();
+			capture.Open(device, webcamSize.x, webcamSize.y, WebcamFps, Session.Settings);
+			return capture;
+		}
+
+		private void StartRecordingFromUI()
+		{
+			if (SessionPath.Length == 0)
+			{
+				ChooseSession();
+				if (SessionPath.Length == 0)
+				{
+					return;
+				}
+			}
+			BeginRecording();
+		}
+
+		public void BeginRecording()
+		{
+			RequireIdle();
+			if (SessionPath.Length == 0)
+			{
+				throw new InvalidOperationException("Save a session before recording.");
+			}
+			List<MotionCamera> targets = LiveTargets();
+			if (targets.Count == 0)
+			{
+				throw new InvalidOperationException("Switch a camera to Webcam and wait for its picture before recording.");
+			}
+			string folder = Path.Combine(Session.OutputPath.Length > 0 ? Session.OutputPath : Path.GetDirectoryName(SessionPath), "recordings");
+			Directory.CreateDirectory(folder);
+			string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+			playing = false;
+			error = "";
+			foreach (MotionCamera camera in targets)
+			{
+				string path = Path.Combine(folder, Session.Name + "-" + camera + "-" + stamp + ".mp4");
+				for (int copy = 2; File.Exists(path); copy++)
+				{
+					path = Path.Combine(folder, Session.Name + "-" + camera + "-" + stamp + "-" + copy + ".mp4");
+				}
+				Webcam(camera).BeginRecording(path);
+			}
+			status = "Recording camera " + string.Join(" + ", targets) + ". Press Stop when done.";
+			progress = 0;
+			Invalidate();
+		}
+
+		public void StopRecording()
+		{
+			captureA?.EndRecording();
+			captureB?.EndRecording();
+			status = "Finishing the recording…";
+			Invalidate();
+		}
+
+		private void FinishRecording()
+		{
+			if (Recording)
+			{
+				captureA?.EndRecording();
+				captureB?.EndRecording();
+				captureA?.Finish(8000);
+				captureB?.Finish(8000);
+			}
+			if ((captureA != null && captureA.Take != null) || (captureB != null && captureB.Take != null))
+			{
+				CompleteTakes(false);
+			}
+		}
+
+		private void CompleteTakes(bool load)
+		{
+			var cameras = new List<MotionCamera>();
+			var takes = new List<WebcamTake>();
+			foreach (MotionCamera camera in new[] { MotionCamera.A, MotionCamera.B })
+			{
+				WebcamCapture capture = Webcam(camera);
+				if (capture != null && capture.Take != null)
+				{
+					cameras.Add(camera);
+					takes.Add(capture.ConsumeTake());
+				}
+			}
+			if (takes.Count == 0)
+			{
+				return;
+			}
+			double[] markers = WebcamCapture.SyncMarkers(takes.ConvertAll(take => take.Start).ToArray());
+			for (int i = 0; i < takes.Count; i++)
+			{
+				VideoSource source = Source(cameras[i]);
+				WebcamCapture capture = Webcam(cameras[i]);
+				source.Path = takes[i].Path;
+				source.Recorded = true;
+				source.Marker = markers[i];
+				source.Duration = takes[i].Duration;
+				source.FrameRate = capture.Fps > 0 ? capture.Fps : WebcamFps;
+				source.ResultPath = "";
+				source.Signature = "";
+				source.PromptId = "";
+				source.Error = "";
+				source.State = "Recorded";
+				if (cameras[i] == MotionCamera.A)
+				{
+					clipA = null;
+				}
+				else
+				{
+					clipB = null;
+				}
+			}
+			raw = merged = null;
+			resultDirty = false;
+			Session.Merge.Aligned = false;
+			if (Session.Maximum > Session.Minimum)
+			{
+				Session.Start = Session.Minimum;
+				Session.End = Session.Maximum;
+			}
+			Session.Time = Session.Start;
+			Save();
+			if (!load)
+			{
+				return;
+			}
+			foreach (MotionCamera camera in cameras)
+			{
+				SourcePreview(camera).Load(Source(camera).Path);
+				Webcam(camera).Dispose();
+				if (camera == MotionCamera.A)
+				{
+					captureA = null;
+				}
+				else
+				{
+					captureB = null;
+				}
+			}
+			Build(false);
+			status = "Recorded camera " + string.Join(" + ", cameras) + ". Review the take, process it, or delete it and record again.";
+			progress = 0;
+			RefreshPreviews();
+			Seek(Session.Start);
+			Invalidate();
+		}
+
+		internal void DeleteTake(MotionCamera camera, bool ask)
+		{
+			RequireIdle();
+			VideoSource source = Source(camera);
+			if (!source.Recorded || source.Path.Length == 0)
+			{
+				throw new InvalidOperationException("Camera " + camera + " has no recorded take.");
+			}
+			if (ask && !EditorUtility.DisplayDialog("Delete take", "Delete " + Path.GetFileName(source.Path) + " from disk?", "Delete", "Cancel"))
+			{
+				return;
+			}
+			playing = false;
+			SourcePreview(camera).Load("");
+			if (File.Exists(source.Path))
+			{
+				File.Delete(source.Path);
+			}
+			source.Path = "";
+			source.Recorded = false;
+			source.Duration = 0;
+			source.Marker = 0;
+			source.ResultPath = "";
+			source.Signature = "";
+			source.PromptId = "";
+			source.Error = "";
+			source.State = "Empty";
+			if (camera == MotionCamera.A)
+			{
+				clipA = null;
+				webcamA = true;
+			}
+			else
+			{
+				clipB = null;
+				webcamB = true;
+			}
+			InvalidateCapture();
+			Build(false);
+			status = "Take deleted. Record again when ready.";
+			progress = 0;
 		}
 
 		private void ProcessCameras(bool a, bool b)
@@ -675,6 +1250,10 @@ namespace VideoMotion
 			if (operation != null)
 			{
 				throw new InvalidOperationException("A Video Motion operation is already running.");
+			}
+			if (Recording)
+			{
+				throw new InvalidOperationException("Stop the webcam recording first.");
 			}
 			playing = false;
 			error = "";
@@ -905,6 +1484,10 @@ namespace VideoMotion
 			{
 				throw new InvalidOperationException("Wait for or cancel the current Video Motion job before changing its inputs.");
 			}
+			if (Recording)
+			{
+				throw new InvalidOperationException("Stop the webcam recording first.");
+			}
 		}
 
 		public void CancelJob(string id)
@@ -924,6 +1507,7 @@ namespace VideoMotion
 			RequireIdle();
 			VideoSource source = camera == MotionCamera.A ? Session.A : Session.B;
 			source.Path = path;
+			source.Recorded = false;
 			source.Marker = 0;
 			source.Duration = 0;
 			source.FrameRate = 0;
@@ -932,10 +1516,12 @@ namespace VideoMotion
 			if (camera == MotionCamera.A)
 			{
 				clipA = null;
+				webcamA = false;
 			}
 			else
 			{
 				clipB = null;
+				webcamB = false;
 			}
 			SourcePreview(camera).Load(path);
 			InvalidateCapture();
@@ -1048,6 +1634,11 @@ namespace VideoMotion
 				Synchronizing = videoA.Seeking || (Session.TwoCameras && videoB.Seeking),
 				CameraAError = videoA.Error, CameraBError = videoB.Error,
 				CameraAState = Session.A.State, CameraBState = Session.B.State,
+				Recording = Recording,
+				RecordingSeconds = Math.Max(captureA != null && captureA.Recording ? captureA.RecordedSeconds : 0, captureB != null && captureB.Recording ? captureB.RecordedSeconds : 0),
+				WebcamA = captureA?.Device.Name ?? "", WebcamB = captureB?.Device.Name ?? "",
+				WebcamAReady = captureA != null && captureA.Ready, WebcamBReady = captureB != null && captureB.Ready,
+				WebcamError = string.Join("\n", Array.FindAll(new[] { webcamError, captureA?.Error ?? "", captureB?.Error ?? "" }, text => text.Length > 0)),
 				FramesA = clipA?.Frames.Length ?? 0, FramesB = clipB?.Frames.Length ?? 0,
 				ResultFrames = merged?.Frames.Length ?? 0, InvalidResultFrames = invalid,
 				JointNames = clipA == null ? Array.Empty<string>() : (string[])clipA.Rig.Names.Clone(),

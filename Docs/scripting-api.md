@@ -11,6 +11,8 @@ Entry point: `VideoMotion.VideoMotionApi` in `VideoMotion.Editor`. Call it on th
 | Read configuration | `GetSession()` |
 | Configure | `SetSettings(settings)`, `SetTwoCameras(enabled)` |
 | Load and probe video | `await LoadVideoAsync(camera, path, marker, token)` |
+| Webcam | `await GetWebcamsAsync(token)`, `await OpenWebcamAsync(camera, device, width, height, token)`, `CloseWebcam(camera)` |
+| Record | `StartRecording()`, `await StopRecordingAsync(token)`, `DeleteTake(camera)` |
 | Synchronize / select | `SetMarker(camera, sourceSeconds)`, `SetRange(start, end)` |
 | Prepare dependencies | `await PrepareAsync(token)` or `BeginPrepare()` |
 | Stop an idle owned worker | `await StopWorkerAsync(token)` |
@@ -24,6 +26,8 @@ Entry point: `VideoMotion.VideoMotionApi` in `VideoMotion.Editor`. Call it on th
 | Export | `ExportJson(path)`, `ExportBvh(path)`, `ExportUnity("Assets/.../capture.anim")` |
 
 Timeline seconds are relative to the common sync marker. `GetFrame` accepts that same timeline, not the zero-based output frame time, and returns the pose as the preview shows it: with leveling on, A, B (after alignment) and the result are in floor coordinates. Unaligned B stays in its own camera coordinates. `SetGround` keeps the floor estimate and only changes leveling and the manual corrections: pitch and roll in [-20, 20] degrees, height in [-0.3, 0.3] m. `Ground.Estimated` is false until camera A has a capture. `Ground.Upright` is the share of upright frames the estimate relies on, `CameraHeight`, `CameraPitch` (positive = looking down) and `CameraRoll` describe camera A above the floor. Markers are times in the individual source files. A weight of `-1` clears a joint override. Source and result paths, frame counts, invalid-frame count, alignment RMS, decoded video times, synchronization state, progress and errors are available in the status DTO. `ExportUnity` returns the actual unique paths of the clip, rig prefab, mesh and material; existing assets are preserved.
+
+`OpenWebcamAsync` switches the camera panel to its live webcam and returns after the first frame; `device` is a name or ID from `GetWebcamsAsync`, empty picks the first webcam for A and the second for B. Camera B needs two cameras enabled; a camera that holds a take must delete it first. `StartRecording` records every live webcam of a saved session at once. `StopRecordingAsync` waits for the files, makes each take the camera's source with the range over the whole take, waits for its preview and returns the paths. Takes recorded together get sync markers from their start times; a single take gets marker 0. `DeleteTake` removes a recorded take from disk and returns the panel to the live webcam; it refuses imported videos. Status reports `Recording`, `RecordingSeconds`, `WebcamA`, `WebcamB`, `WebcamAReady`, `WebcamBReady` and `WebcamError`. Other input changes are rejected while recording.
 
 `CaptureAsync` and `PrepareAsync` propagate exceptions and cancellation. `BeginCapture` and `BeginPrepare` return immediately with a job ID; poll or await the ID and inspect the terminal state (`Succeeded`, `Failed`, `Cancelled`, `Interrupted`). Cancelling a `WaitAsync` token stops waiting only; use `Cancel(id)` to cancel processing. Polling does not consume or restart a job.
 

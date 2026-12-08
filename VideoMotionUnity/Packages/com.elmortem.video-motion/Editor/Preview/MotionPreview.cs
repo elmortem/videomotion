@@ -13,6 +13,8 @@ namespace VideoMotion
 		private readonly MotionFloorView floor;
 		private Vector2 orbit = new Vector2(10, 0);
 		private float distance = 4;
+		private Vector3 pan;
+		private bool panning;
 		public int Mode = 2;
 		public bool SourceCamera;
 		public bool ShowBody = true;
@@ -35,7 +37,13 @@ namespace VideoMotion
 			SourceCamera = false;
 		}
 
-		public void ResetOrbit() => SetOrbit(0, 10, 4);
+		public Vector3 Pan => pan;
+
+		public void ResetOrbit()
+		{
+			SetOrbit(0, 10, 4);
+			pan = Vector3.zero;
+		}
 
 		public MotionPreview()
 		{
@@ -79,14 +87,25 @@ namespace VideoMotion
 			int control = GUIUtility.GetControlID("VideoMotionOrbit".GetHashCode(), FocusType.Passive, area);
 			if (!SourceCamera)
 			{
-				if (current.type == EventType.MouseDown && area.Contains(current.mousePosition) && (current.button == 0 || current.button == 1))
+				if (current.type == EventType.MouseDown && area.Contains(current.mousePosition) && current.button <= 2)
 				{
 					GUIUtility.hotControl = control;
+					panning = current.button == 2 || (current.button == 0 && current.shift);
 					current.Use();
 				}
 				if (current.type == EventType.MouseDrag && GUIUtility.hotControl == control)
 				{
-					SetOrbit(orbit.y + current.delta.x * 0.5f, Mathf.Clamp(orbit.x + current.delta.y * 0.5f, -85, 85), distance);
+					if (panning)
+					{
+						Quaternion view = Quaternion.Euler(orbit.x, orbit.y, 0);
+						float unitsPerPixel = 2 * distance * Mathf.Tan(35 * 0.5f * Mathf.Deg2Rad) / Mathf.Max(1, area.height);
+						pan += (view * Vector3.left * current.delta.x + view * Vector3.up * current.delta.y) * unitsPerPixel;
+						pan = Vector3.ClampMagnitude(pan, 10);
+					}
+					else
+					{
+						SetOrbit(orbit.y + current.delta.x * 0.5f, Mathf.Clamp(orbit.x + current.delta.y * 0.5f, -85, 85), distance);
+					}
 					current.Use();
 				}
 				if (current.type == EventType.MouseUp && GUIUtility.hotControl == control)
@@ -160,7 +179,7 @@ namespace VideoMotion
 			else
 			{
 				Quaternion rotation = Quaternion.Euler(orbit.x, orbit.y, 0);
-				renderer.camera.transform.SetPositionAndRotation(center + rotation * Vector3.back * distance, rotation);
+				renderer.camera.transform.SetPositionAndRotation(center + pan + rotation * Vector3.back * distance, rotation);
 				renderer.camera.fieldOfView = 35;
 			}
 			renderer.Render(true, !SourceCamera);
